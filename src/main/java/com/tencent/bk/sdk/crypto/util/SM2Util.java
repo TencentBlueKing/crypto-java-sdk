@@ -33,7 +33,6 @@ import com.tencent.bk.sdk.crypto.exception.SM2GenKeyPairException;
 import com.tencent.kona.crypto.KonaCryptoProvider;
 import com.tencent.kona.crypto.spec.SM2PrivateKeySpec;
 import com.tencent.kona.crypto.spec.SM2PublicKeySpec;
-import lombok.extern.slf4j.Slf4j;
 
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
@@ -50,12 +49,9 @@ import java.security.PublicKey;
 import java.security.Security;
 import java.security.spec.InvalidKeySpecException;
 
-import static com.tencent.kona.crypto.CryptoUtils.toHex;
-
 /**
  * 国密非对称加密算法SM2相关操作工具类
  */
-@Slf4j
 public class SM2Util {
 
     /**
@@ -169,15 +165,7 @@ public class SM2Util {
         Cipher cipher = Cipher.getInstance(ALGORITHM_SM2, PROVIDER_NAME_KONA_CRYPTO);
 
         cipher.init(Cipher.ENCRYPT_MODE, publicKey);
-        byte[] encryptedMessage = cipher.doFinal(message);
-        if (log.isDebugEnabled()) {
-            log.debug(
-                "publicKey=" + toHex(publicKey.getEncoded())
-                    + ",message=" + toHex(message)
-                    + ",encryptedMessage=" + toHex(encryptedMessage)
-            );
-        }
-        return encryptedMessage;
+        return cipher.doFinal(message);
     }
 
     private static byte[] doDecrypt(byte[] privateKey, byte[] encryptedMessage) throws NoSuchProviderException,
@@ -195,14 +183,6 @@ public class SM2Util {
         Cipher cipher = Cipher.getInstance(ALGORITHM_SM2, PROVIDER_NAME_KONA_CRYPTO);
 
         cipher.init(Cipher.DECRYPT_MODE, privateKey);
-        byte[] decryptedMessage = cipher.doFinal(encryptedMessage);
-        if (log.isDebugEnabled()) {
-            log.debug(
-                "privateKey=" + toHex(privateKey.getEncoded())
-                    + ",encryptedMessage=" + toHex(encryptedMessage)
-                    + ",decryptedMessage=" + toHex(decryptedMessage)
-            );
-        }
-        return decryptedMessage;
+        return cipher.doFinal(encryptedMessage);
     }
 }

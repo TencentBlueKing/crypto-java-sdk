@@ -35,10 +35,10 @@ public class CipherOutputStream extends FilterOutputStream {
 
     @Override
     public void write(byte[] b, int off, int len) throws IOException {
-        if (iv != null && !writedIv) {
-            out.write(iv);
-            writedIv = true;
+        if (closed) {
+            throw new IOException("Stream closed");
         }
+        writeIvIfNeeded();
         byte[] encryptData = cipher.update(b, off, len);
         if (encryptData != null && encryptData.length > 0) {
             out.write(encryptData, 0, encryptData.length);
@@ -47,23 +47,33 @@ public class CipherOutputStream extends FilterOutputStream {
 
     @Override
     public void flush() throws IOException {
-        try {
-            byte[] encryptData = cipher.doFinal();
-            if (encryptData != null && encryptData.length > 0) {
-                out.write(encryptData);
-            }
-        } catch (IllegalBlockSizeException | BadPaddingException e) {
-            throw new IllegalStateException(e);
-        }
         out.flush();
     }
 
     @Override
     public void close() throws IOException {
-        if (!closed) {
-            flush();
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            writeIvIfNeeded();
+            byte[] encryptData = cipher.doFinal();
+            if (encryptData != null && encryptData.length > 0) {
+                out.write(encryptData);
+            }
+            out.flush();
+        } catch (IllegalBlockSizeException | BadPaddingException e) {
+            throw new IllegalStateException(e);
+        } finally {
             out.close();
-            closed = true;
+        }
+    }
+
+    private void writeIvIfNeeded() throws IOException {
+        if (iv != null && !writedIv) {
+            out.write(iv);
+            writedIv = true;
         }
     }
 }

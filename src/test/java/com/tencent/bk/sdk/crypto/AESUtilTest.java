@@ -32,6 +32,8 @@ import com.tencent.bk.sdk.crypto.util.AESUtil;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -114,5 +116,89 @@ class AESUtilTest {
         assertEquals(srcFileMd5, decryptedFileMd5);
         in.close();
         fis.close();
+    }
+
+    @SuppressWarnings("ConstantConditions")
+    @Test
+    void testGcmEncryptAndDecrypt() throws Exception {
+        // null message
+        assertArrayEquals(null, AESUtil.encrypt(null, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING));
+        assertArrayEquals(null, AESUtil.decrypt(null, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING));
+
+        // empty message
+        assertArrayEquals(
+            EMPTY_MESSAGE_BYTES,
+            AESUtil.encrypt(EMPTY_MESSAGE_BYTES, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING)
+        );
+        assertArrayEquals(
+            EMPTY_MESSAGE_BYTES,
+            AESUtil.decrypt(EMPTY_MESSAGE_BYTES, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING)
+        );
+
+        // 常规明文
+        byte[] gcmCipher = AESUtil.encrypt(MESSAGE_BYTES, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING);
+        assertEquals(12 + MESSAGE_BYTES.length + 16, gcmCipher.length);
+        byte[] decrypted = AESUtil.decrypt(gcmCipher, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING);
+        assertArrayEquals(MESSAGE_BYTES, decrypted);
+
+        // 篡改密文应抛异常（AEADBadTagException）
+        byte[] tampered = gcmCipher.clone();
+        tampered[tampered.length - 1] ^= 0x01;
+        assertThrows(
+            Exception.class,
+            () -> AESUtil.decrypt(tampered, KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING)
+        );
+
+        // 密文长度不足
+        assertThrows(
+            CryptoException.class,
+            () -> AESUtil.decrypt(new byte[20], KEY_BYTES, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING)
+        );
+
+        // 不支持的工作模式
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AESUtil.encrypt(MESSAGE_BYTES, KEY_BYTES, "AES/ECB/PKCS5Padding")
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AESUtil.decrypt(gcmCipher, KEY_BYTES, "AES/ECB/PKCS5Padding")
+        );
+    }
+
+    @Test
+    void testGcmEncryptAndDecryptStream() throws Exception {
+        ByteArrayOutputStream encryptedOut = new ByteArrayOutputStream();
+        try (InputStream in = AESUtilTest.class.getClassLoader().getResourceAsStream("fileToEncrypt.txt")) {
+            assert in != null;
+            AESUtil.encrypt(KEY, in, encryptedOut, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING);
+        }
+
+        byte[] encryptedBytes = encryptedOut.toByteArray();
+        ByteArrayOutputStream decryptedOut = new ByteArrayOutputStream();
+        AESUtil.decrypt(
+            KEY,
+            new ByteArrayInputStream(encryptedBytes),
+            decryptedOut,
+            AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING
+        );
+
+        try (InputStream srcIn = AESUtilTest.class.getClassLoader().getResourceAsStream("fileToEncrypt.txt")) {
+            assert srcIn != null;
+            assertEquals(DigestUtils.md5Hex(srcIn), DigestUtils.md5Hex(decryptedOut.toByteArray()));
+        }
+
+        // 篡改密文流
+        byte[] tampered = encryptedBytes.clone();
+        tampered[tampered.length - 1] ^= 0x01;
+        assertThrows(
+            Exception.class,
+            () -> AESUtil.decrypt(
+                KEY,
+                new ByteArrayInputStream(tampered),
+                new ByteArrayOutputStream(),
+                AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING
+            )
+        );
     }
 }

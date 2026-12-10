@@ -31,12 +31,12 @@ import com.tencent.bk.sdk.crypto.exception.CryptoException;
 import com.tencent.bk.sdk.crypto.exception.SM4DecryptException;
 import com.tencent.bk.sdk.crypto.exception.SM4EncryptException;
 import com.tencent.kona.crypto.KonaCryptoProvider;
-import lombok.extern.slf4j.Slf4j;
 
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
 import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
@@ -45,13 +45,11 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.Security;
-
-import static com.tencent.kona.crypto.CryptoUtils.toHex;
+import java.security.spec.AlgorithmParameterSpec;
 
 /**
  * 国密对称加密算法SM4相关操作工具类
  */
-@Slf4j
 public class SM4Util extends BasicCipherUtil {
 
     /**
@@ -63,13 +61,29 @@ public class SM4Util extends BasicCipherUtil {
      */
     private static final String ALGORITHM_SM4 = "SM4";
     /**
-     * 加解密算法/工作模式/填充方式
+     * 加解密算法/工作模式/填充方式（默认CTR模式）
      */
-    private static final String TRANSFORMATION_SM4_CTR_NO_PADDING = "SM4/CTR/NoPadding";
+    public static final String TRANSFORMATION_SM4_CTR_NO_PADDING = "SM4/CTR/NoPadding";
+    /**
+     * 加解密算法/工作模式/填充方式（带认证标签的GCM模式）
+     */
+    public static final String TRANSFORMATION_SM4_GCM_NO_PADDING = "SM4/GCM/NoPadding";
     /**
      * CTR工作模式下的初始化向量长度
      */
     private static final int CTR_IV_LENGTH = 16;
+    /**
+     * GCM工作模式下的初始化向量长度（推荐12字节）
+     */
+    private static final int GCM_IV_LENGTH = 12;
+    /**
+     * GCM工作模式下的认证标签长度（单位：bit）
+     */
+    private static final int GCM_TAG_BIT_LENGTH = 128;
+    /**
+     * GCM工作模式下的认证标签长度（单位：byte）
+     */
+    private static final int GCM_TAG_BYTE_LENGTH = GCM_TAG_BIT_LENGTH / 8;
     /**
      * 随机数发生器，用于生成随机IV
      */
@@ -92,10 +106,25 @@ public class SM4Util extends BasicCipherUtil {
      * @throws SM4EncryptException 加密失败异常信息
      */
     public static byte[] encrypt(byte[] key, byte[] message) {
+        return encrypt(key, message, TRANSFORMATION_SM4_CTR_NO_PADDING);
+    }
+
+    /**
+     * 使用指定的SM4工作模式对明文内容进行加密
+     *
+     * @param key            密钥字节数组
+     * @param message        明文字节数组
+     * @param transformation 算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                       和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     * @return 首部含IV的密文字节数组
+     * @throws SM4EncryptException 加密失败异常信息
+     */
+    public static byte[] encrypt(byte[] key, byte[] message, String transformation) {
         try {
-            byte[] iv = getRandomIv();
-            byte[] cipherBytes = encryptWithIV(key, iv, message);
-            byte[] finalBytes = new byte[cipherBytes.length + CTR_IV_LENGTH];
+            int ivLength = getIvLength(transformation);
+            byte[] iv = getRandomIv(ivLength);
+            byte[] cipherBytes = encryptWithIV(key, iv, message, transformation);
+            byte[] finalBytes = new byte[cipherBytes.length + ivLength];
             System.arraycopy(iv, 0, finalBytes, 0, iv.length);
             System.arraycopy(cipherBytes, 0, finalBytes, iv.length, cipherBytes.length);
             return finalBytes;
@@ -105,7 +134,7 @@ public class SM4Util extends BasicCipherUtil {
     }
 
     /**
-     * 对输入流中的数据加密，并写入到输出流中
+     * 对输入流中的数据加密，并写入到输出流中（默认使用SM4/CTR/NoPadding）
      * 注意：该方法不对输入流与输出流做关闭操作，需要外层调用方自行处理
      *
      * @param key 密钥
@@ -113,7 +142,21 @@ public class SM4Util extends BasicCipherUtil {
      * @param out 输出流
      */
     public static void encrypt(String key, InputStream in, OutputStream out) throws Exception {
-        Cipher cipher = creatEncryptCipher(key);
+        encrypt(key, in, out, TRANSFORMATION_SM4_CTR_NO_PADDING);
+    }
+
+    /**
+     * 使用指定的SM4工作模式对输入流中的数据加密，并写入到输出流中
+     * 注意：该方法不对输入流与输出流做关闭操作，需要外层调用方自行处理
+     *
+     * @param key            密钥
+     * @param in             输入流
+     * @param out            输出流
+     * @param transformation 算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                       和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     */
+    public static void encrypt(String key, InputStream in, OutputStream out, String transformation) throws Exception {
+        Cipher cipher = creatEncryptCipher(key, transformation);
         byte[] iv = cipher.getIV();
         if (iv != null) {
             out.write(iv);
@@ -130,25 +173,44 @@ public class SM4Util extends BasicCipherUtil {
      * @throws SM4DecryptException 解密失败异常信息
      */
     public static byte[] decrypt(byte[] key, byte[] encryptedMessageWithIV) {
+        return decrypt(key, encryptedMessageWithIV, TRANSFORMATION_SM4_CTR_NO_PADDING);
+    }
+
+    /**
+     * 使用指定的SM4工作模式对密文内容进行解密
+     *
+     * @param key                    密钥字节数组
+     * @param encryptedMessageWithIV 首部含IV的密文字节数组
+     * @param transformation         算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                               和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     * @return 明文字节数组
+     * @throws SM4DecryptException 解密失败异常信息
+     */
+    public static byte[] decrypt(byte[] key, byte[] encryptedMessageWithIV, String transformation) {
         try {
-            if (encryptedMessageWithIV.length < CTR_IV_LENGTH) {
+            boolean gcmMode = isGcmTransformation(transformation);
+            int ivLength = gcmMode ? GCM_IV_LENGTH : CTR_IV_LENGTH;
+            int minLength = gcmMode ? (GCM_IV_LENGTH + GCM_TAG_BYTE_LENGTH) : CTR_IV_LENGTH;
+            if (encryptedMessageWithIV.length < minLength) {
                 throw new SM4DecryptException(
                         "Unexpected encryptedMessageWithIV length:" + encryptedMessageWithIV.length
                 );
             }
-            byte[] iv = new byte[CTR_IV_LENGTH];
+            byte[] iv = new byte[ivLength];
             System.arraycopy(encryptedMessageWithIV, 0, iv, 0, iv.length);
-            int encryptedMessageLength = encryptedMessageWithIV.length - CTR_IV_LENGTH;
+            int encryptedMessageLength = encryptedMessageWithIV.length - ivLength;
             byte[] encryptedMessage = new byte[encryptedMessageLength];
-            System.arraycopy(encryptedMessageWithIV, CTR_IV_LENGTH, encryptedMessage, 0, encryptedMessage.length);
-            return decryptWithIV(key, iv, encryptedMessage);
+            System.arraycopy(encryptedMessageWithIV, ivLength, encryptedMessage, 0, encryptedMessage.length);
+            return decryptWithIV(key, iv, encryptedMessage, transformation);
+        } catch (SM4DecryptException e) {
+            throw e;
         } catch (Exception e) {
             throw new SM4DecryptException("Fail to decrypt encryptedMessageWithIV using SM4", e);
         }
     }
 
     /**
-     * 对输入流中的数据解密，并写入到输出流中
+     * 对输入流中的数据解密，并写入到输出流中（默认使用SM4/CTR/NoPadding）
      * 注意：该方法不对输入流与输出流做关闭操作，需要外层调用方自行处理
      *
      * @param key 密钥
@@ -156,53 +218,103 @@ public class SM4Util extends BasicCipherUtil {
      * @param out 输出流
      */
     public static void decrypt(String key, InputStream in, OutputStream out) throws Exception {
-        Cipher cipher = creatDecryptCipher(key, in);
+        decrypt(key, in, out, TRANSFORMATION_SM4_CTR_NO_PADDING);
+    }
+
+    /**
+     * 使用指定的SM4工作模式对输入流中的数据解密，并写入到输出流中
+     * 注意：该方法不对输入流与输出流做关闭操作，需要外层调用方自行处理
+     *
+     * @param key            密钥
+     * @param in             输入流
+     * @param out            输出流
+     * @param transformation 算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                       和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     */
+    public static void decrypt(String key, InputStream in, OutputStream out, String transformation) throws Exception {
+        Cipher cipher = creatDecryptCipher(key, in, transformation);
         write(in, out, cipher);
     }
 
     /**
-     * 使用key创建一个用于加密的密码器，带有随机iv值
+     * 使用key创建一个用于加密的密码器，带有随机iv值（默认使用SM4/CTR/NoPadding）
      *
      * @param key 密钥
      */
     public static Cipher creatEncryptCipher(String key) {
-        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
-        byte[] iv = getRandomIv();
-        return creatCipher(keyBytes, iv, Cipher.ENCRYPT_MODE);
+        return creatEncryptCipher(key, TRANSFORMATION_SM4_CTR_NO_PADDING);
     }
 
     /**
-     * 从key和流中创建一个用于解密的密码器，iv值在流的头16个字节
+     * 使用key和指定工作模式创建一个用于加密的密码器，带有随机iv值
+     *
+     * @param key            密钥
+     * @param transformation 算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                       和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     */
+    public static Cipher creatEncryptCipher(String key, String transformation) {
+        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
+        byte[] iv = getRandomIv(getIvLength(transformation));
+        return creatCipher(keyBytes, iv, Cipher.ENCRYPT_MODE, transformation);
+    }
+
+    /**
+     * 从key和流中创建一个用于解密的密码器，iv值在流的头16个字节（默认使用SM4/CTR/NoPadding）
      *
      * @param key 密钥
      * @param in  输入流
      */
     public static Cipher creatDecryptCipher(String key, InputStream in) {
+        return creatDecryptCipher(key, in, TRANSFORMATION_SM4_CTR_NO_PADDING);
+    }
+
+    /**
+     * 从key、流和指定工作模式中创建一个用于解密的密码器，iv值在流的头部（CTR为16字节，GCM为12字节）
+     *
+     * @param key            密钥
+     * @param in             输入流
+     * @param transformation 算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                       和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     */
+    public static Cipher creatDecryptCipher(String key, InputStream in, String transformation) {
         try {
-            byte[] iv = new byte[CTR_IV_LENGTH];
-            int read = in.read(iv);
-            if (read != CTR_IV_LENGTH) {
-                throw new IllegalStateException("Broken iv data.");
-            }
+            int ivLength = getIvLength(transformation);
+            byte[] iv = readIv(in, ivLength);
             byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
-            return creatCipher(keyBytes, iv, Cipher.DECRYPT_MODE);
+            return creatCipher(keyBytes, iv, Cipher.DECRYPT_MODE, transformation);
         } catch (IOException e) {
             throw new CryptoException("Create cipher error", e);
         }
     }
 
     /**
-     * 使用指定的key和iv数据创建对应mode的密码器
+     * 使用指定的key和iv数据创建对应mode的密码器（默认使用SM4/CTR/NoPadding）
      *
      * @param keyBytes 密钥数据
      * @param iv       iv数据
      * @param mode     密码器工作模式
      */
     public static Cipher creatCipher(byte[] keyBytes, byte[] iv, int mode) {
+        return creatCipher(keyBytes, iv, mode, TRANSFORMATION_SM4_CTR_NO_PADDING);
+    }
+
+    /**
+     * 使用指定的key、iv和工作模式创建对应mode的密码器
+     *
+     * @param keyBytes       密钥数据
+     * @param iv             iv数据
+     * @param mode           密码器工作模式
+     * @param transformation 算法/工作模式/填充方式，支持 {@link #TRANSFORMATION_SM4_CTR_NO_PADDING}
+     *                       和 {@link #TRANSFORMATION_SM4_GCM_NO_PADDING}
+     */
+    public static Cipher creatCipher(byte[] keyBytes, byte[] iv, int mode, String transformation) {
         try {
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION_SM4_CTR_NO_PADDING, PROVIDER_NAME_KONA_CRYPTO);
+            boolean gcmMode = isGcmTransformation(transformation);
+            Cipher cipher = Cipher.getInstance(transformation, PROVIDER_NAME_KONA_CRYPTO);
             SecretKey secretKey = new SecretKeySpec(paddingKey(keyBytes), ALGORITHM_SM4);
-            IvParameterSpec paramSpec = new IvParameterSpec(iv);
+            AlgorithmParameterSpec paramSpec = gcmMode
+                    ? new GCMParameterSpec(GCM_TAG_BIT_LENGTH, iv)
+                    : new IvParameterSpec(iv);
             cipher.init(mode, secretKey, paramSpec);
             return cipher;
         } catch (Exception e) {
@@ -210,26 +322,34 @@ public class SM4Util extends BasicCipherUtil {
         }
     }
 
-    private static byte[] decryptWithIV(byte[] key, byte[] iv, byte[] encryptedMessage) throws
+    private static byte[] decryptWithIV(byte[] key, byte[] iv, byte[] encryptedMessage, String transformation) throws
             BadPaddingException, IllegalBlockSizeException {
-        if (log.isDebugEnabled()) {
-            log.debug("key=" + toHex(key) + ",iv=" + toHex(iv) + ",encryptedMessage=" + toHex(encryptedMessage));
-        }
-        Cipher cipher = creatCipher(key, iv, Cipher.DECRYPT_MODE);
+        Cipher cipher = creatCipher(key, iv, Cipher.DECRYPT_MODE, transformation);
         return cipher.doFinal(encryptedMessage);
     }
 
-    private static byte[] encryptWithIV(byte[] key, byte[] iv, byte[] message) throws
+    private static byte[] encryptWithIV(byte[] key, byte[] iv, byte[] message, String transformation) throws
             BadPaddingException, IllegalBlockSizeException {
-        if (log.isDebugEnabled()) {
-            log.debug("key=" + toHex(key) + ",iv=" + toHex(iv) + ",message=" + toHex(message));
-        }
-        Cipher cipher = creatCipher(key, iv, Cipher.ENCRYPT_MODE);
+        Cipher cipher = creatCipher(key, iv, Cipher.ENCRYPT_MODE, transformation);
         return cipher.doFinal(message);
     }
 
-    private static byte[] getRandomIv() {
-        byte[] iv = new byte[CTR_IV_LENGTH];
+    private static boolean isGcmTransformation(String transformation) {
+        if (TRANSFORMATION_SM4_GCM_NO_PADDING.equals(transformation)) {
+            return true;
+        }
+        if (TRANSFORMATION_SM4_CTR_NO_PADDING.equals(transformation)) {
+            return false;
+        }
+        throw new IllegalArgumentException("Unsupported SM4 transformation: " + transformation);
+    }
+
+    private static int getIvLength(String transformation) {
+        return isGcmTransformation(transformation) ? GCM_IV_LENGTH : CTR_IV_LENGTH;
+    }
+
+    private static byte[] getRandomIv(int ivLength) {
+        byte[] iv = new byte[ivLength];
         random.nextBytes(iv);
         return iv;
     }

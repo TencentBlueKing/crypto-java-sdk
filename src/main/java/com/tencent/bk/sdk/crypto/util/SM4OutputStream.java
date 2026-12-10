@@ -12,4 +12,8 @@ public class SM4OutputStream extends CipherOutputStream {
     public SM4OutputStream(OutputStream out, String key) {
         super(out, creatEncryptCipher(key));
     }
+
+    public SM4OutputStream(OutputStream out, String key, String transformation) {
+        super(out, creatEncryptCipher(key, transformation));
+    }
 }

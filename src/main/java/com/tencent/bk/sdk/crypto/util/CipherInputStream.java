@@ -88,15 +88,16 @@ public class CipherInputStream extends FilterInputStream {
             int read = 0;
             do {
                 int rz = readableSize();
-                int size = Math.min(rz, b.length - off);
+                int size = Math.min(rz, len - read);
                 System.arraycopy(plainData, plainDataPos, b, off, size);
                 plainDataPos += size;
-                off += rz;
-                read += rz;
-                if (readableSize() <= 0 && fill() == -1) {
+                off += size;
+                read += size;
+                if (read < len && readableSize() <= 0 && fill() == -1) {
                     return read;
                 }
             } while (read < len);
+            return read;
         } else {
             System.arraycopy(plainData, plainDataPos, b, off, len);
             plainDataPos += len;
@@ -119,22 +120,28 @@ public class CipherInputStream extends FilterInputStream {
      * 解密更多的数据，填充到明文数据
      */
     private int fill() throws IOException {
-        int read = in.read(buf);
-        int updated = -1;
-        if (read == -1) {
-            try {
-                plainData = cipher.doFinal();
-            } catch (IllegalBlockSizeException | BadPaddingException e) {
-                throw new IllegalStateException(e);
+        if (reachEOF) {
+            return -1;
+        }
+        plainData = null;
+        plainDataPos = 0;
+        while (plainData == null || plainData.length == 0) {
+            int read = in.read(buf);
+            if (read == -1) {
+                reachEOF = true;
+                try {
+                    plainData = cipher.doFinal();
+                } catch (IllegalBlockSizeException | BadPaddingException e) {
+                    throw new IllegalStateException(e);
+                }
+                break;
             }
-        } else {
             plainData = cipher.update(buf, 0, read);
         }
         if (plainData != null && plainData.length > 0) {
-            updated = plainData.length;
+            return plainData.length;
         }
-        plainDataPos = 0;
-        return updated;
+        return -1;
     }
 
     @Override

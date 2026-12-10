@@ -45,7 +45,9 @@ class CryptorFactoryTest {
     void testSymmetricCryptor() {
         testSymmetricCryptor(CryptorNames.NONE);
         testSymmetricCryptor(CryptorNames.AES);
+        testSymmetricCryptor(CryptorNames.AES_GCM);
         testSymmetricCryptor(CryptorNames.SM4);
+        testSymmetricCryptor(CryptorNames.SM4_GCM);
     }
 
     void testSymmetricCryptor(String cryptorName) {

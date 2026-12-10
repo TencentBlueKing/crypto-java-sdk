@@ -25,6 +25,7 @@
 package com.tencent.bk.sdk.crypto.util;
 
 import javax.crypto.Cipher;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
@@ -46,5 +47,26 @@ public class BasicCipherUtil {
         if (oBuffer != null) {
             out.write(oBuffer);
         }
+    }
+
+    /**
+     * 从输入流头部完整读取指定长度的IV字节
+     *
+     * @param in       输入流
+     * @param ivLength IV长度
+     * @return IV字节数组
+     * @throws IOException 读取异常
+     */
+    protected static byte[] readIv(InputStream in, int ivLength) throws IOException {
+        byte[] iv = new byte[ivLength];
+        int offset = 0;
+        while (offset < ivLength) {
+            int read = in.read(iv, offset, ivLength - offset);
+            if (read == -1) {
+                throw new IllegalStateException("Broken iv data.");
+            }
+            offset += read;
+        }
+        return iv;
     }
 }

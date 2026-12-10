@@ -27,11 +27,16 @@
  */
 package com.tencent.bk.sdk.crypto;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.tencent.bk.sdk.crypto.exception.SM2DecryptException;
 import com.tencent.bk.sdk.crypto.exception.SM2EncryptException;
 import com.tencent.bk.sdk.crypto.util.SM2Util;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -40,6 +45,7 @@ import java.security.PublicKey;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SM2UtilTest {
 
@@ -78,6 +84,24 @@ class SM2UtilTest {
         // 一般用例：解密
         normalMessage = SM2Util.decrypt(privateKey.getEncoded(), realCipheredMessage);
         assertArrayEquals(normalMessage, MESSAGE);
+    }
+
+    @Test
+    void testNoSensitiveDebugLog() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SM2Util.class);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
+        listAppender.start();
+        logger.addAppender(listAppender);
+        logger.setLevel(Level.DEBUG);
+        try {
+            byte[] encrypted = SM2Util.encrypt(publicKey, MESSAGE);
+            SM2Util.decrypt(privateKey, encrypted);
+            assertTrue(listAppender.list.isEmpty(), "SM2Util must not log privateKey or plaintext at DEBUG level");
+        } finally {
+            logger.detachAppender(listAppender);
+            logger.setLevel(originalLevel);
+        }
     }
 
 }

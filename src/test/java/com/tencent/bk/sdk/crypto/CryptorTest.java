@@ -33,12 +33,16 @@ import com.tencent.bk.sdk.crypto.cryptor.SymmetricCryptor;
 import com.tencent.bk.sdk.crypto.cryptor.SymmetricCryptorFactory;
 import com.tencent.bk.sdk.crypto.cryptor.consts.CryptorNames;
 import com.tencent.bk.sdk.crypto.exception.CryptoException;
+import com.tencent.bk.sdk.crypto.exception.SM4DecryptException;
+import com.tencent.bk.sdk.crypto.util.CryptorMetaUtil;
 import com.tencent.bk.sdk.crypto.util.RSAUtil;
 import com.tencent.bk.sdk.crypto.util.SM2Util;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -50,12 +54,15 @@ import static com.tencent.kona.crypto.CryptoUtils.toHex;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CryptorTest {
 
     private static SymmetricCryptor noneCryptor = null;
     private static SymmetricCryptor sm4Cryptor = null;
+    private static SymmetricCryptor sm4GcmCryptor = null;
     private static SymmetricCryptor aesCryptor = null;
+    private static SymmetricCryptor aesGcmCryptor = null;
     private static ASymmetricCryptor sm2Cryptor = null;
     private static ASymmetricCryptor rsaCryptor = null;
 
@@ -73,7 +80,9 @@ class CryptorTest {
     static void setup() {
         noneCryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.NONE);
         sm4Cryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.SM4);
+        sm4GcmCryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.SM4_GCM);
         aesCryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.AES);
+        aesGcmCryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.AES_GCM);
         sm2Cryptor = ASymmetricCryptorFactory.getCryptor(CryptorNames.SM2);
         rsaCryptor = ASymmetricCryptorFactory.getCryptor(CryptorNames.RSA);
     }
@@ -273,6 +282,58 @@ class CryptorTest {
         assertEquals(srcFileMd5, decryptedFileMd5);
         in.close();
         fis.close();
+    }
+
+    @Test
+    void testSM4GCMCryptor() throws Exception {
+        assertGcmSymmetricCryptor(sm4GcmCryptor, CryptorNames.SM4_GCM, SM4DecryptException.class);
+    }
+
+    @Test
+    void testAESGCMCryptor() throws Exception {
+        assertGcmSymmetricCryptor(aesGcmCryptor, CryptorNames.AES_GCM, CryptoException.class);
+    }
+
+    private void assertGcmSymmetricCryptor(
+        SymmetricCryptor cryptor,
+        String expectedName,
+        Class<? extends RuntimeException> tamperedExceptionClass
+    ) throws Exception {
+        // 空 key 用例
+        assertThrows(CryptoException.class, () -> cryptor.encrypt(EMPTY_KEY_BYTES, MESSAGE_BYTES));
+        assertThrows(CryptoException.class, () -> cryptor.decrypt(EMPTY_KEY_BYTES, MESSAGE_BYTES));
+        assertThrows(CryptoException.class, () -> cryptor.encrypt(EMPTY_KEY, MESSAGE));
+        assertThrows(CryptoException.class, () -> cryptor.decrypt(EMPTY_KEY, MESSAGE));
+
+        // 空 message 用例
+        assertArrayEquals(EMPTY_MESSAGE_BYTES, cryptor.decrypt(KEY_BYTES, cryptor.encrypt(KEY_BYTES, EMPTY_MESSAGE_BYTES)));
+        assertEquals(EMPTY_MESSAGE, cryptor.decrypt(KEY, cryptor.encrypt(KEY, EMPTY_MESSAGE)));
+
+        // 字节数组加解密 + 篡改检测
+        byte[] encryptedBytes = cryptor.encrypt(KEY_BYTES, MESSAGE_BYTES);
+        assertArrayEquals(MESSAGE_BYTES, cryptor.decrypt(KEY_BYTES, encryptedBytes));
+        byte[] tamperedBytes = encryptedBytes.clone();
+        tamperedBytes[tamperedBytes.length - 1] ^= 0x01;
+        assertThrows(tamperedExceptionClass, () -> cryptor.decrypt(KEY_BYTES, tamperedBytes));
+
+        // 字符串加解密 + 元数据前缀解析
+        String encryptedStr = cryptor.encrypt(KEY, MESSAGE);
+        assertTrue(encryptedStr.startsWith("[Cipher:::" + expectedName + "]"));
+        assertEquals(expectedName, CryptorMetaUtil.getCryptorNameFromCipher(encryptedStr));
+        assertEquals(MESSAGE, cryptor.decrypt(KEY, encryptedStr));
+
+        // 流数据加解密
+        ByteArrayOutputStream encryptedOut = new ByteArrayOutputStream();
+        try (InputStream in = CryptorTest.class.getClassLoader().getResourceAsStream("fileToEncrypt.txt")) {
+            assert in != null;
+            cryptor.encrypt(KEY, in, encryptedOut);
+        }
+        ByteArrayOutputStream decryptedOut = new ByteArrayOutputStream();
+        cryptor.decrypt(KEY, new ByteArrayInputStream(encryptedOut.toByteArray()), decryptedOut);
+        try (InputStream srcIn = CryptorTest.class.getClassLoader().getResourceAsStream("fileToEncrypt.txt")) {
+            assert srcIn != null;
+            assertEquals(DigestUtils.md5Hex(srcIn), DigestUtils.md5Hex(decryptedOut.toByteArray()));
+        }
     }
 
     @Test

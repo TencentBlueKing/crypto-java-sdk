@@ -27,10 +27,19 @@
  */
 package com.tencent.bk.sdk.crypto;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.tencent.bk.sdk.crypto.exception.SM4DecryptException;
+import com.tencent.bk.sdk.crypto.exception.SM4EncryptException;
 import com.tencent.bk.sdk.crypto.util.SM4Util;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -43,6 +52,8 @@ import java.nio.file.Paths;
 import static com.tencent.kona.crypto.CryptoUtils.toHex;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SM4UtilTest {
 
@@ -114,6 +125,101 @@ class SM4UtilTest {
         assertEquals(srcFileMd5, decryptedFileMd5);
         in.close();
         fis.close();
+    }
+
+    @Test
+    void testGcmEncryptAndDecrypt() {
+        // 空明文
+        byte[] emptyGcmCipher = SM4Util.encrypt(
+            KEY_BYTES,
+            EMPTY_MESSAGE,
+            SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING
+        );
+        assertEquals(12 + 16, emptyGcmCipher.length);
+        assertArrayEquals(
+            EMPTY_MESSAGE,
+            SM4Util.decrypt(KEY_BYTES, emptyGcmCipher, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING)
+        );
+
+        // 常规明文
+        byte[] gcmCipher = SM4Util.encrypt(KEY_BYTES, MESSAGE_BYTES, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+        assertEquals(12 + MESSAGE_BYTES.length + 16, gcmCipher.length);
+        byte[] decrypted = SM4Util.decrypt(KEY_BYTES, gcmCipher, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+        assertArrayEquals(MESSAGE_BYTES, decrypted);
+
+        // 密文被篡改时必须抛异常
+        byte[] tampered = gcmCipher.clone();
+        tampered[tampered.length - 1] ^= 0x01;
+        assertThrows(
+            SM4DecryptException.class,
+            () -> SM4Util.decrypt(KEY_BYTES, tampered, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING)
+        );
+
+        // 密文长度不足（小于 IV + Tag 长度）
+        assertThrows(
+            SM4DecryptException.class,
+            () -> SM4Util.decrypt(KEY_BYTES, new byte[20], SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING)
+        );
+
+        // 不支持的工作模式
+        assertThrows(SM4EncryptException.class, () -> SM4Util.encrypt(KEY_BYTES, MESSAGE_BYTES, "SM4/ECB/NoPadding"));
+        assertThrows(SM4DecryptException.class, () -> SM4Util.decrypt(KEY_BYTES, gcmCipher, "SM4/ECB/NoPadding"));
+    }
+
+    @Test
+    void testGcmEncryptAndDecryptStream() throws Exception {
+        ByteArrayOutputStream encryptedOut = new ByteArrayOutputStream();
+        try (InputStream in = SM4UtilTest.class.getClassLoader().getResourceAsStream("fileToEncrypt.txt")) {
+            assert in != null;
+            SM4Util.encrypt(KEY, in, encryptedOut, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+        }
+
+        byte[] encryptedBytes = encryptedOut.toByteArray();
+        ByteArrayOutputStream decryptedOut = new ByteArrayOutputStream();
+        SM4Util.decrypt(
+            KEY,
+            new ByteArrayInputStream(encryptedBytes),
+            decryptedOut,
+            SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING
+        );
+
+        try (InputStream srcIn = SM4UtilTest.class.getClassLoader().getResourceAsStream("fileToEncrypt.txt")) {
+            assert srcIn != null;
+            assertEquals(DigestUtils.md5Hex(srcIn), DigestUtils.md5Hex(decryptedOut.toByteArray()));
+        }
+
+        // 篡改密文流
+        byte[] tampered = encryptedBytes.clone();
+        tampered[tampered.length - 1] ^= 0x01;
+        assertThrows(
+            Exception.class,
+            () -> SM4Util.decrypt(
+                KEY,
+                new ByteArrayInputStream(tampered),
+                new ByteArrayOutputStream(),
+                SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING
+            )
+        );
+    }
+
+    @Test
+    void testNoSensitiveDebugLog() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SM4Util.class);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> listAppender = new ListAppender<>();
+        listAppender.start();
+        logger.addAppender(listAppender);
+        logger.setLevel(Level.DEBUG);
+        try {
+            byte[] ctrCipher = SM4Util.encrypt(KEY_BYTES, MESSAGE_BYTES);
+            SM4Util.decrypt(KEY_BYTES, ctrCipher);
+            byte[] gcmCipher = SM4Util.encrypt(KEY_BYTES, MESSAGE_BYTES, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+            SM4Util.decrypt(KEY_BYTES, gcmCipher, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+            assertTrue(listAppender.list.isEmpty(), "SM4Util must not log key or plaintext at DEBUG level");
+        } finally {
+            logger.detachAppender(listAppender);
+            logger.setLevel(originalLevel);
+        }
     }
 
 }

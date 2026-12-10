@@ -29,7 +29,9 @@ public class CryptorNames {
     public static final String NONE = "None";
     // 对称加密
     public static final String SM4 = "SM4";
+    public static final String SM4_GCM = "SM4_GCM";
     public static final String AES = "AES";
+    public static final String AES_GCM = "AES_GCM";
     // 非对称加密
     public static final String SM2 = "SM2";
     public static final String RSA = "RSA";

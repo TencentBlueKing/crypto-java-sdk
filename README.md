@@ -9,8 +9,10 @@ crypto-java-sdk是蓝鲸Java系产品使用的一套加解密算法工具包，�
 ## Features
 
 对称加密：
-- SM4（使用国密算法SM4/CTR/NoPadding进行加解密）
-- AES（使用国际算法AES/CTR/NoPadding进行加解密）
+- SM4（默认使用国密算法 `SM4/CTR/NoPadding` 进行加解密，保持存量密文兼容）
+- SM4_GCM（使用国密算法 `SM4/GCM/NoPadding` 进行认证加解密，提供密文完整性与防篡改校验）
+- AES（默认使用国际算法 `AES/CTR/NoPadding` 进行加解密，保持存量密文兼容）
+- AES_GCM（使用国际算法 `AES/GCM/NoPadding` 进行认证加解密，提供密文完整性与防篡改校验）
 - None（用于某些不加密的场景）
 
 非对称加密：
@@ -70,6 +72,48 @@ String encryptedMessage = cryptor.encrypt(keyPair.getPublic(), MESSAGE);
 // 解密
 String decryptedMessage = cryptor.decrypt(keyPair.getPrivate(), encryptedMessage);
 ```
+
+#### 3.1 指定 GCM 认证加密模式（SM4/GCM/NoPadding、AES/GCM/NoPadding）
+
+为保证向后兼容，`CryptorNames.SM4` / `CryptorNames.AES` 以及 `SM4Util` / `AESUtil` / `SM4OutputStream` / `SM4InputStream` 的默认方法均继续使用 CTR 模式（`SM4/CTR/NoPadding`、`AES/CTR/NoPadding`），不影响已有调用方与存量密文解密。
+
+对于需要密文完整性保护与防篡改校验的新业务或安全加固场景，推荐使用 GCM 认证加密模式（12 字节随机 IV + 128 位认证标签，密文被篡改时解密会抛出异常）：
+
+**方式一：通过 `SymmetricCryptorFactory` 指定 `SM4_GCM` / `AES_GCM`（推荐）**
+```java
+// 使用 SM4/GCM/NoPadding，密文元数据前缀为 [Cipher:::SM4_GCM]
+SymmetricCryptor sm4GcmCryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.SM4_GCM);
+String sm4GcmCipher = sm4GcmCryptor.encrypt(KEY, MESSAGE);
+String sm4GcmPlain = sm4GcmCryptor.decrypt(KEY, sm4GcmCipher);
+
+// 使用 AES/GCM/NoPadding，密文元数据前缀为 [Cipher:::AES_GCM]
+SymmetricCryptor aesGcmCryptor = SymmetricCryptorFactory.getCryptor(CryptorNames.AES_GCM);
+String aesGcmCipher = aesGcmCryptor.encrypt(KEY, MESSAGE);
+String aesGcmPlain = aesGcmCryptor.decrypt(KEY, aesGcmCipher);
+```
+> 平滑迁移提示：由于密文自带元数据前缀（如 `[Cipher:::SM4]` 与 `[Cipher:::SM4_GCM]`），解密时可通过 `CryptorMetaUtil.getCryptorNameFromCipher(cipher)` 解析出对应的加密器名称，从而同时兼容存量 CTR 密文与新写入的 GCM 密文。
+
+**方式二：通过工具类 / 流式接口显式传入算法模式**
+```java
+// SM4Util 指定 SM4/GCM/NoPadding（默认不传为 SM4/CTR/NoPadding）
+byte[] sm4Encrypted = SM4Util.encrypt(keyBytes, messageBytes, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+byte[] sm4Decrypted = SM4Util.decrypt(keyBytes, sm4Encrypted, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING);
+
+// AESUtil 指定 AES/GCM/NoPadding（默认不传为 AES/CTR/NoPadding）
+byte[] aesEncrypted = AESUtil.encrypt(messageBytes, keyBytes, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING);
+byte[] aesDecrypted = AESUtil.decrypt(aesEncrypted, keyBytes, AESUtil.TRANSFORMATION_AES_GCM_NO_PADDING);
+
+// SM4OutputStream / SM4InputStream 指定 SM4/GCM/NoPadding
+try (SM4OutputStream out = new SM4OutputStream(outputStream, KEY, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING)) {
+    out.write(messageBytes);
+}
+try (SM4InputStream in = new SM4InputStream(inputStream, KEY, SM4Util.TRANSFORMATION_SM4_GCM_NO_PADDING)) {
+    // 读取解密后的明文
+}
+```
+> 注意事项：
+> 1. 使用 `SM4OutputStream` / `CipherOutputStream` 时，必须通过 `try-with-resources` 或显式调用 `close()` 完成流关闭（GCM 认证标签在 `close()` 时写入）；中途调用 `flush()` 仅刷新底层输出流，不会重置密码器状态。
+> 2. 标准单次 GCM 解密需在读取完整密文并校验认证标签后才能输出明文，因此流式 GCM 解密会在内存中缓冲数据，建议用于敏感配置、凭据或中小体积文件；超大文件流式加解密需评估内存占用。
 
 #### 4. 自定义项目特有的加解密算法实现
 **对称加密（以CBC模式的AES为例）**    
