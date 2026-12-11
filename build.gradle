@@ -38,6 +38,8 @@ plugins {
     id 'io.github.gradle-nexus.publish-plugin' version '2.0.0'
 }
 
+import java.time.Duration
+
 repositories {
     // Use jcenter for resolving dependencies.
     // You can declare any Maven/Ivy/file repository here.
@@ -219,6 +221,12 @@ publishing {
 }
 
 nexusPublishing {
+    connectTimeout = Duration.ofMinutes(3)
+    clientTimeout = Duration.ofMinutes(5)
+    transitionCheckOptions {
+        maxRetries = 60
+        delayBetween = Duration.ofSeconds(10)
+    }
     repositories {
         sonatype {
             // 正式包
@@ -227,10 +235,10 @@ nexusPublishing {
             )
             def mavenRepoUsername = resolveProperty(
                 "mavenRepoUsername", "MAVEN_REPO_USERNAME", "build_mavenRepoUsername", "MAVEN_REPO_USERNAME"
-            )
+            ) ?: resolveProperty("sonatypeUsername", "SONATYPE_USERNAME", null, "sonatypeUsername")
             def mavenRepoPassword = resolveProperty(
                 "mavenRepoPassword", "MAVEN_REPO_PASSWORD", "build_mavenRepoPassword", "MAVEN_REPO_PASSWORD"
-            )
+            ) ?: resolveProperty("sonatypePassword", "SONATYPE_PASSWORD", null, "sonatypePassword")
 
             // 快照包
             def snapshotMavenRepoDeployUrl = resolveProperty(
@@ -244,13 +252,13 @@ nexusPublishing {
                 "SNAPSHOT_MAVEN_REPO_USERNAME",
                 "build_snapshotMavenRepoUsername",
                 "SNAPSHOT_MAVEN_REPO_USERNAME"
-            )
+            ) ?: resolveProperty("sonatypeUsername", "SONATYPE_USERNAME", null, "sonatypeUsername")
             def snapshotMavenRepoPassword = resolveProperty(
                 "snapshotMavenRepoPassword",
                 "SNAPSHOT_MAVEN_REPO_PASSWORD",
                 "build_snapshotMavenRepoPassword",
                 "SNAPSHOT_MAVEN_REPO_PASSWORD"
-            )
+            ) ?: resolveProperty("sonatypePassword", "SONATYPE_PASSWORD", null, "sonatypePassword")
 
             def isSnapshot = isSnapshotVersion()
             nexusUrl = uri(
@@ -271,6 +279,24 @@ nexusPublishing {
 }
 
 signing {
+    def useGpgCmdProp = resolveProperty("signing.useGpgCmd", "SIGNING_USE_GPG_CMD", null, "signing.useGpgCmd")
+    if ("true".equalsIgnoreCase(useGpgCmdProp?.toString())) {
+        if (!project.hasProperty("signing.gnupg.keyName")) {
+            def gpgKeyName = resolveProperty("signing.gnupg.keyName", "SIGNING_KEY_ID", null, "signing.gnupg.keyName")
+            if (gpgKeyName != null && gpgKeyName.toString().trim().length() > 0) {
+                project.ext.set("signing.gnupg.keyName", gpgKeyName.toString().trim())
+            }
+        }
+        if (!project.hasProperty("signing.gnupg.passphrase")) {
+            def gpgPassphrase = resolveProperty(
+                "signing.gnupg.passphrase", "SIGNING_PASSWORD", null, "signing.gnupg.passphrase"
+            )
+            if (gpgPassphrase != null && gpgPassphrase.toString().length() > 0) {
+                project.ext.set("signing.gnupg.passphrase", gpgPassphrase.toString())
+            }
+        }
+        useGpgCmd()
+    }
     sign publishing.publications.mavenJava
 }
 

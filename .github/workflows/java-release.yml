@@ -1,0 +1,103 @@
+name: Publish Java SDK to Maven Central
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: java-maven-central-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'TencentBlueKing/crypto-java-sdk'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Check tag matches package version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          chmod +x gradlew
+          version=$(./gradlew -q properties --property version --no-daemon | awk '/^version:/ {print $2; exit}' | tr -d '\r')
+          if [ -z "${version}" ]; then
+            echo "::error::Failed to resolve project version from Gradle."
+            exit 1
+          fi
+          echo "PROJECT_VERSION=${version}" >> "${GITHUB_ENV}"
+          if [ "${REF_TYPE}" = "tag" ]; then
+            if [[ "${version}" == *-SNAPSHOT ]]; then
+              echo "::error::Release tag ${RELEASE_TAG} cannot publish a SNAPSHOT version (${version})."
+              exit 1
+            fi
+            expected_tag="v${version}"
+            if [ "${RELEASE_TAG}" != "${expected_tag}" ]; then
+              echo "::error::Tag ${RELEASE_TAG} does not match package version; expected ${expected_tag}"
+              exit 1
+            fi
+          fi
+      - name: Check secrets are configured
+        env:
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          missing=0
+          for name in SONATYPE_USERNAME SONATYPE_PASSWORD SIGNING_KEY SIGNING_KEY_ID SIGNING_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Configure the ${name} secret in the repository."
+              missing=1
+            fi
+          done
+          exit ${missing}
+      - name: Set up GPG
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          mkdir -p ~/.gnupg && chmod 700 ~/.gnupg
+          echo use-agent >> ~/.gnupg/gpg.conf
+          echo pinentry-mode loopback >> ~/.gnupg/gpg.conf
+          echo allow-loopback-pinentry >> ~/.gnupg/gpg-agent.conf
+          echo RELOADAGENT | gpg-connect-agent
+          printf '%s\n' "${SIGNING_KEY}" | awk '{gsub(/\\n/,"\n")}1' \
+            | gpg --batch --pinentry-mode loopback --passphrase "${SIGNING_PASSWORD}" --import
+          gpg --list-secret-keys --keyid-format LONG
+      - name: Gradle Publish to Maven Central
+        env:
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+          SIGNING_USE_GPG_CMD: "true"
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          ./gradlew --version
+          if [[ "${PROJECT_VERSION}" == *-SNAPSHOT ]]; then
+            ./gradlew clean test publishToSonatype --no-daemon --no-parallel --stacktrace
+          else
+            ./gradlew clean test publishToSonatype closeAndReleaseSonatypeStagingRepository --no-daemon --no-parallel --stacktrace
+          fi
+      - name: Show publications on failure
+        if: ${{ failure() }}
+        run: |
+          ls -la build/libs build/publications/mavenJava 2>/dev/null || true
+      - name: Clean Up
+        if: ${{ always() }}
+        run: |
+          rm -rf ~/.gnupg
