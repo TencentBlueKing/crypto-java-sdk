@@ -35,6 +35,7 @@ plugins {
     id 'java-library'
     id 'maven-publish'
     id 'signing'
+    id 'io.github.gradle-nexus.publish-plugin' version '2.0.0'
 }
 
 repositories {
@@ -76,20 +77,28 @@ test {
     useJUnitPlatform()
 }
 
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
 allprojects {
-    tasks.withType(JavaCompile) {
+    tasks.withType(JavaCompile).configureEach {
         options.encoding = "UTF-8"
         options.compilerArgs.add '-parameters'
+        if (JavaVersion.current().isJava9Compatible()) {
+            options.release = 8
+        }
     }
 }
 
 task sourceJar(type: Jar) {
-    classifier "sources"
+    archiveClassifier = "sources"
     from sourceSets.main.allJava
 }
 
 task javadocJar(type: Jar, dependsOn: javadoc) {
-    classifier "javadoc"
+    archiveClassifier = "javadoc"
     from javadoc.destinationDir
 }
 
@@ -109,7 +118,25 @@ javadoc {
 }
 
 group = "com.tencent.bk.sdk"
-version = "1.1.4"
+version = project.property("version")
+
+def isSnapshotVersion = {
+    System.getProperty("snapshot") == "true" || project.property("version").toString().endsWith("SNAPSHOT")
+}
+
+def resolveProperty = { String sysPropKey, String envKey, String legacyEnvKey, String projectPropKey ->
+    def value = System.getProperty(sysPropKey)
+    if (value == null || value.trim().length() == 0) {
+        value = System.getenv(envKey)
+    }
+    if ((value == null || value.trim().length() == 0) && legacyEnvKey != null) {
+        value = System.getenv(legacyEnvKey)
+    }
+    if (value == null || value.trim().length() == 0) {
+        value = project.findProperty(projectPropKey)
+    }
+    return value
+}
 
 publishing {
     publications {
@@ -151,44 +178,94 @@ publishing {
         maven {
             name = 'MavenCentral'
             // 正式包
-            def mavenRepoDeployUrl = System.getProperty("mavenRepoDeployUrl")
-            def mavenRepoUsername = System.getProperty("mavenRepoUsername")
-            def mavenRepoPassword = System.getProperty("mavenRepoPassword")
-
-            if (mavenRepoDeployUrl == null) {
-                mavenRepoDeployUrl = System.getenv("build_mavenRepoDeployUrl")
-            }
-
-            if (mavenRepoUsername == null) {
-                mavenRepoUsername = System.getenv("build_mavenRepoUsername")
-            }
-
-            if (mavenRepoPassword == null) {
-                mavenRepoPassword = System.getenv("build_mavenRepoPassword")
-            }
+            def mavenRepoDeployUrl = resolveProperty(
+                "mavenRepoDeployUrl", "MAVEN_REPO_DEPLOY_URL", "build_mavenRepoDeployUrl", "MAVEN_REPO_DEPLOY_URL"
+            )
+            def mavenRepoUsername = resolveProperty(
+                "mavenRepoUsername", "MAVEN_REPO_USERNAME", "build_mavenRepoUsername", "MAVEN_REPO_USERNAME"
+            )
+            def mavenRepoPassword = resolveProperty(
+                "mavenRepoPassword", "MAVEN_REPO_PASSWORD", "build_mavenRepoPassword", "MAVEN_REPO_PASSWORD"
+            )
 
             // 快照包
-            def snapshotMavenRepoDeployUrl = System.getProperty("snapshotMavenRepoDeployUrl")
-            def snapshotMavenRepoUsername = System.getProperty("snapshotMavenRepoUsername")
-            def snapshotMavenRepoPassword = System.getProperty("snapshotMavenRepoPassword")
+            def snapshotMavenRepoDeployUrl = resolveProperty(
+                "snapshotMavenRepoDeployUrl",
+                "SNAPSHOT_MAVEN_REPO_DEPLOY_URL",
+                "build_snapshotMavenRepoDeployUrl",
+                "SNAPSHOT_MAVEN_REPO_DEPLOY_URL"
+            )
+            def snapshotMavenRepoUsername = resolveProperty(
+                "snapshotMavenRepoUsername",
+                "SNAPSHOT_MAVEN_REPO_USERNAME",
+                "build_snapshotMavenRepoUsername",
+                "SNAPSHOT_MAVEN_REPO_USERNAME"
+            )
+            def snapshotMavenRepoPassword = resolveProperty(
+                "snapshotMavenRepoPassword",
+                "SNAPSHOT_MAVEN_REPO_PASSWORD",
+                "build_snapshotMavenRepoPassword",
+                "SNAPSHOT_MAVEN_REPO_PASSWORD"
+            )
 
-            if (snapshotMavenRepoDeployUrl == null) {
-                snapshotMavenRepoDeployUrl = System.getenv("build_snapshotMavenRepoDeployUrl")
-            }
-
-            if (snapshotMavenRepoUsername == null) {
-                snapshotMavenRepoUsername = System.getenv("build_snapshotMavenRepoUsername")
-            }
-
-            if (snapshotMavenRepoPassword == null) {
-                snapshotMavenRepoPassword = System.getenv("build_snapshotMavenRepoPassword")
-            }
-
-            url = System.getProperty("snapshot") == "true" ? snapshotMavenRepoDeployUrl : mavenRepoDeployUrl
+            def isSnapshot = isSnapshotVersion()
+            url = isSnapshot ? snapshotMavenRepoDeployUrl : mavenRepoDeployUrl
             credentials {
-                username = System.getProperty("snapshot") == "true" ? snapshotMavenRepoUsername : mavenRepoUsername
-                password = System.getProperty("snapshot") == "true" ? snapshotMavenRepoPassword : mavenRepoPassword
+                username = isSnapshot ? snapshotMavenRepoUsername : mavenRepoUsername
+                password = isSnapshot ? snapshotMavenRepoPassword : mavenRepoPassword
             }
+        }
+    }
+}
+
+nexusPublishing {
+    repositories {
+        sonatype {
+            // 正式包
+            def mavenRepoDeployUrl = resolveProperty(
+                "mavenRepoDeployUrl", "MAVEN_REPO_DEPLOY_URL", "build_mavenRepoDeployUrl", "MAVEN_REPO_DEPLOY_URL"
+            )
+            def mavenRepoUsername = resolveProperty(
+                "mavenRepoUsername", "MAVEN_REPO_USERNAME", "build_mavenRepoUsername", "MAVEN_REPO_USERNAME"
+            )
+            def mavenRepoPassword = resolveProperty(
+                "mavenRepoPassword", "MAVEN_REPO_PASSWORD", "build_mavenRepoPassword", "MAVEN_REPO_PASSWORD"
+            )
+
+            // 快照包
+            def snapshotMavenRepoDeployUrl = resolveProperty(
+                "snapshotMavenRepoDeployUrl",
+                "SNAPSHOT_MAVEN_REPO_DEPLOY_URL",
+                "build_snapshotMavenRepoDeployUrl",
+                "SNAPSHOT_MAVEN_REPO_DEPLOY_URL"
+            )
+            def snapshotMavenRepoUsername = resolveProperty(
+                "snapshotMavenRepoUsername",
+                "SNAPSHOT_MAVEN_REPO_USERNAME",
+                "build_snapshotMavenRepoUsername",
+                "SNAPSHOT_MAVEN_REPO_USERNAME"
+            )
+            def snapshotMavenRepoPassword = resolveProperty(
+                "snapshotMavenRepoPassword",
+                "SNAPSHOT_MAVEN_REPO_PASSWORD",
+                "build_snapshotMavenRepoPassword",
+                "SNAPSHOT_MAVEN_REPO_PASSWORD"
+            )
+
+            def isSnapshot = isSnapshotVersion()
+            nexusUrl = uri(
+                mavenRepoDeployUrl == null || mavenRepoDeployUrl.trim().length() == 0
+                    ? "https://ossrh-staging-api.central.sonatype.com/service/local/"
+                    : mavenRepoDeployUrl
+            )
+            snapshotRepositoryUrl = uri(
+                snapshotMavenRepoDeployUrl == null || snapshotMavenRepoDeployUrl.trim().length() == 0
+                    ? "https://central.sonatype.com/repository/maven-snapshots/"
+                    : snapshotMavenRepoDeployUrl
+            )
+
+            username = isSnapshot ? snapshotMavenRepoUsername : mavenRepoUsername
+            password = isSnapshot ? snapshotMavenRepoPassword : mavenRepoPassword
         }
     }
 }
